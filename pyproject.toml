@@ -1,0 +1,59 @@
+# ---------------------------------------------------------------------------
+# Single source of build configuration, metadata, dependencies and tooling.
+# ---------------------------------------------------------------------------
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[project]
+name = "armctl"
+version = "0.0.1"
+description = "Unified Ethernet control for Universal Robots and UFactory arms."
+readme = "README.md"
+requires-python = ">=3.12"
+license = { file = "LICENSE" }
+authors = [
+    { name = "Joseph Lynch", email = "lynchjo@umich.edu" },
+    { name = "University of Michigan Histotripsy Center" },
+]
+dependencies = [
+    # Core has NO hardware/array dependencies on purpose.
+    # Everything vendor-specific lives behind an optional extra below.
+    "numpy>=1.24",
+]
+
+[project.urls]
+Repository = "https://github.com/lynchjoe/armctl"
+Issues = "https://github.com/lynchjoe/armctl/issues"
+
+[project.optional-dependencies]
+# Install only what you need:  pip install -e ".[ur]"   or   ".[xarm]"
+# UR's official RTDE client (module `rtde`) is not on PyPI, so it is pulled from GitHub.
+ur = ["UrRtde @ git+https://github.com/UniversalRobots/RTDE_Python_Client_Library.git"]
+xarm = ["xarm-python-sdk>=1.18"]
+dev = ["pytest>=8", "ruff>=0.4", "mypy>=1.8"]
+all = ["armctl[ur,xarm,dev]"]
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/armctl"]
+
+[tool.hatch.metadata]
+allow-direct-references = true
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+markers = ["hardware: requires a physical robot or simulator (deselected by default)"]
+addopts = "-m 'not hardware'"
+
+[tool.ruff]
+src = ["src", "tests"]
+line-length = 100
+
+[tool.ruff.lint]
+# Named explicitly so every ruff version checks the same rules (its defaults change).
+select = ["E4", "E7", "E9", "F"]
+
+[tool.mypy]
+python_version = "3.12"
+packages = ["armctl"]
+ignore_missing_imports = true

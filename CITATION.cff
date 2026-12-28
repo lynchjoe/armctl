@@ -1,0 +1,22 @@
+cff-version: 1.2.0
+message: "If you use this software, please cite it as below."
+type: software
+title: "armctl: unified control for Universal Robots and UFactory xArm arms"
+abstract: >-
+  One Python API for Universal Robots and UFactory xArm arms over Ethernet, with a
+  control loop that links the arm to an external device in either direction. Developed
+  for positioning histotripsy transducers with robot arms.
+authors:
+  - family-names: Lynch
+    given-names: Joseph
+    affiliation: University of Michigan Histotripsy Center
+version: 0.0.1
+date-released: 2026-12-28
+license: BSD-3-Clause
+repository-code: "https://github.com/lynchjoe/armctl"
+keywords:
+  - robotics
+  - robot arm
+  - Universal Robots
+  - UFactory xArm
+  - histotripsy

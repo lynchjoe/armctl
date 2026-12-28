@@ -1,0 +1,71 @@
+<?xml version="1.0"?>
+<!-- Register map shared with polyscope/armctl_lib.script; keep the two in step. -->
+<rtde_config>
+	<recipe key="state">
+		<field name="timestamp" type="DOUBLE"/>          <!-- controller time (s) -->
+		<field name="runtime_state" type="UINT32"/>      <!-- 2 = program playing -->
+		<field name="robot_mode" type="INT32"/>          <!-- 7 = running -->
+		<field name="safety_mode" type="INT32"/>         <!-- 1 = normal -->
+		<field name="actual_q" type="VECTOR6D"/>
+		<field name="actual_qd" type="VECTOR6D"/>
+		<field name="actual_TCP_force" type="VECTOR6D"/>
+		<field name="actual_TCP_pose" type="VECTOR6D"/>
+		<field name="actual_TCP_speed" type="VECTOR6D"/>
+		<!-- Pendant speed slider setpoint, 0..1; scales every move's duration.
+		     speed_scaling is the live trajectory scaling (slider x safety
+		     reductions, ramps); the setpoint is the stable one to time against. -->
+		<field name="target_speed_fraction" type="DOUBLE"/>
+		<field name="output_int_register_0" type="INT32"/> <!-- outcome of the last command -->
+		<field name="output_int_register_1" type="INT32"/> <!-- latched robot-side fault -->
+		<field name="output_int_register_2" type="INT32"/> <!-- ack_seq: command picked up -->
+		<field name="output_int_register_3" type="INT32"/> <!-- done_seq: command finished -->
+	</recipe>
+
+	<recipe key="setp">
+		<field name="input_double_register_0" type="DOUBLE"/>
+		<field name="input_double_register_1" type="DOUBLE"/>
+		<field name="input_double_register_2" type="DOUBLE"/>
+		<field name="input_double_register_3" type="DOUBLE"/>
+		<field name="input_double_register_4" type="DOUBLE"/>
+		<field name="input_double_register_5" type="DOUBLE"/>
+	</recipe>
+
+	<recipe key="setj">
+		<field name="input_double_register_10" type="DOUBLE"/>
+		<field name="input_double_register_11" type="DOUBLE"/>
+		<field name="input_double_register_12" type="DOUBLE"/>
+		<field name="input_double_register_13" type="DOUBLE"/>
+		<field name="input_double_register_14" type="DOUBLE"/>
+		<field name="input_double_register_15" type="DOUBLE"/>
+	</recipe>
+
+	<recipe key="kinematics">
+		<field name="input_double_register_44" type="DOUBLE"/> <!-- velocity -->
+		<field name="input_double_register_45" type="DOUBLE"/> <!-- acceleration -->
+		<field name="input_double_register_46" type="DOUBLE"/> <!-- blend radius -->
+	</recipe>
+
+	<recipe key="servo_params">
+		<field name="input_double_register_43" type="DOUBLE"/> <!-- servoj t = stream period -->
+		<field name="input_double_register_47" type="DOUBLE"/> <!-- lookahead_time -->
+		<field name="input_int_register_2"     type="INT32"/>  <!-- gain -->
+	</recipe>
+
+	<!-- Its own package: rtde_set_watchdog trips on missing packets of this recipe. -->
+	<recipe key="heartbeat">
+		<field name="input_int_register_0" type="INT32"/>
+	</recipe>
+
+	<recipe key="reset_faults">
+		<field name="input_int_register_3" type="INT32"/>
+	</recipe>
+
+	<recipe key="move_mode">
+		<field name="input_int_register_1" type="INT32"/>
+	</recipe>
+
+	<!-- Written last; a change is what starts a command. Never zeroed by resets. -->
+	<recipe key="cmd_seq">
+		<field name="input_int_register_4" type="INT32"/>
+	</recipe>
+</rtde_config>

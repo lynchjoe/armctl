@@ -1,0 +1,185 @@
+# armctl_lib.script -- robot side of armctl's RTDE register protocol (CB3, Polyscope 3.x).
+#
+# Pendant program (two nodes; build by hand):
+#   BeforeStart   > Script (File)  /programs/armctl_lib.script   (this file)
+#   Robot Program > Script (Line)  armctl_main()
+# Name collision: Polyscope writes <program>.script on save, so the pendant program name
+# must differ from this file's name (program name `armctl` is fine).
+# No Thread nodes and no variable nodes: everything lives in this file.
+# armctl_main() never returns.
+# Play/stop: URArm.connect() presses Play via the Dashboard (after its heartbeat starts); disconnect() stops it.
+#
+# Register map. Must match src/armctl/backends/universal_robots/recipes.xml.
+#   in  int 0      heartbeat; firmware RTDE watchdog protective-stops if silent
+#   in  int 1      cmd_mode   0 IDLE, 1 MOVEL, 3 MOVEJ, 6 SERVOJ
+#   in  int 2      servoj gain
+#   in  int 3      reset_faults: nonzero clears the latched fault register
+#   in  int 4      cmd_seq:   any change starts the command named by cmd_mode
+#   in  dbl 0-5    setp (pose target)      in dbl 10-15  setj (joint target)
+#   in  dbl 43     servoj t (= Python stream period)
+#   in  dbl 44-46  v, a, blend radius      in dbl 47     servoj lookahead_time
+#   out int 0      outcome    0 IDLE, 1 RUNNING, 2 DONE, 3 STOPPED, 4 REJECTED
+#   out int 1      fault      0 none, 2 bad command (latched until reset_faults)
+#   out int 2      ack_seq    seq of the command picked up (written after outcome=RUNNING)
+#   out int 3      done_seq   seq of the last command finished (written after its outcome)
+#
+# Heartbeat: rtde_set_watchdog(..., "stop") is enforced by the controller,
+# not by this script, so it works while the script is blocked in a move. "stop"
+# rather than "pause": resuming a paused program would finish the interrupted
+# movel toward a stale target. The watchdog counts packets, not value changes.
+# ARMCTL_WATCHDOG_HZ = 1.0: trips after ~1 s without a packet. Was 2.0 (0.5 s) until
+# CPU-heavy main-thread work delayed the 10 Hz heartbeat by 0.30 s; 1 s leaves 10x
+# margin over the heartbeat period.
+# On CB3 3.11 a trip raises PROTECTIVE STOP C207A0 ("Fieldbus input disconnected")
+# one watchdog period after arming (0.5 s observed at 2 Hz), then stops the program;
+# an operator must unlock it. It trips
+# even with no RTDE client (log: "setWatchdog input variable is not in use"), so Python
+# must be connected and streaming the heartbeat BEFORE Play. Observed 2026-11-04 in
+# /tmp/log/urcontrol/current: 11:47:55.35 setWatchdog warning, 11:47:55.85
+# SAFETY_MODE_PROTECTIVE_STOP, then PROGRAM_STATE_STOPPED.
+# Python's disconnect() stops the program via Dashboard before the heartbeat stops; a
+# watchdog trip therefore always means an unplanned heartbeat loss.
+#
+# Stop: the motion runs in armctl_motion_thread. The main thread polls the
+# registers every controller cycle (sync) and, if cmd_mode or cmd_seq changes
+# under a running command, kills the thread and decelerates with stopl/stopj.
+# Kill comes first: a live servoj thread still owns the arm and a stop issued
+# from another thread errors with "another thread is already controlling the robot".
+#
+# servoj blocks for t (URScript manual, servoj), so the servo loop has no sync().
+#
+# Scoping: defs and the thread assign the armctl_* globals without a qualifier.
+# The manual (Scoping rules) binds an unqualified name to an existing global
+# and only falls back to local when none exists, so no `global` is needed;
+# only names that are not globals (armctl_thrd, outcome, seq) become locals.
+
+global ARMCTL_WATCHDOG_HZ = 1.0
+global ARMCTL_STOP_A_LIN = 3.0
+global ARMCTL_STOP_A_JOINT = 3.0
+
+global armctl_mode = 0
+global armctl_target_p = p[0, 0, 0, 0, 0, 0]
+global armctl_target_q = [0, 0, 0, 0, 0, 0]
+global armctl_v = 0.0
+global armctl_a = 0.0
+global armctl_blend = 0.0
+global armctl_lt = 0.1
+global armctl_gain = 300
+global armctl_servo_t = 0.008
+global armctl_motion_done = True
+global armctl_fault = 0
+
+def armctl_read_setp():
+  return p[read_input_float_register(0), read_input_float_register(1), read_input_float_register(2), read_input_float_register(3), read_input_float_register(4), read_input_float_register(5)]
+end
+
+def armctl_read_setj():
+  return [read_input_float_register(10), read_input_float_register(11), read_input_float_register(12), read_input_float_register(13), read_input_float_register(14), read_input_float_register(15)]
+end
+
+def armctl_read_kinematics():
+  armctl_v = read_input_float_register(44)
+  armctl_a = read_input_float_register(45)
+  armctl_blend = read_input_float_register(46)
+end
+
+# outcome before done_seq: Python treats done_seq == its seq as "outcome is final"
+def armctl_finish(seq, outcome):
+  write_output_integer_register(0, outcome)
+  write_output_integer_register(3, seq)
+end
+
+def armctl_reject(seq):
+  write_output_integer_register(2, seq)
+  armctl_finish(seq, 4)
+end
+
+thread armctl_motion_thread():
+  if armctl_mode == 1:
+    movel(armctl_target_p, a=armctl_a, v=armctl_v, r=armctl_blend)
+  elif armctl_mode == 3:
+    movej(armctl_target_q, a=armctl_a, v=armctl_v, r=armctl_blend)
+  elif armctl_mode == 6:
+    while True:
+      armctl_target_p = armctl_read_setp()
+      q_ik = get_inverse_kin(armctl_target_p, get_actual_joint_positions())
+      servoj(q_ik, t=armctl_servo_t, lookahead_time=armctl_lt, gain=armctl_gain)
+    end
+  end
+  armctl_motion_done = True
+end
+
+# Runs one command in the motion thread and supervises it. Returns the outcome.
+def armctl_run(seq, mode):
+  armctl_mode = mode
+  armctl_motion_done = False
+  write_output_integer_register(0, 1)
+  write_output_integer_register(2, seq)
+  armctl_thrd = run armctl_motion_thread()
+  local outcome = 2
+  while not armctl_motion_done:
+    if read_input_integer_register(1) != mode or read_input_integer_register(4) != seq:
+      kill armctl_thrd
+      if mode == 1:
+        stopl(ARMCTL_STOP_A_LIN)
+      else:
+        stopj(ARMCTL_STOP_A_JOINT)
+      end
+      armctl_motion_done = True
+      outcome = 3
+    else:
+      sync()
+    end
+  end
+  return outcome
+end
+
+def armctl_main():
+  rtde_set_watchdog("input_int_register_0", ARMCTL_WATCHDOG_HZ, "stop")
+  local last_seq = read_input_integer_register(4)
+  local seq = last_seq
+  local mode = 0
+  armctl_fault = 0
+  write_output_integer_register(1, 0)
+  write_output_integer_register(0, 0)
+  write_output_integer_register(2, last_seq)
+  write_output_integer_register(3, last_seq)
+  while True:
+    if armctl_fault != 0 and read_input_integer_register(3) != 0:
+      armctl_fault = 0
+      write_output_integer_register(1, 0)
+    end
+    seq = read_input_integer_register(4)
+    if seq != last_seq:
+      last_seq = seq
+      mode = read_input_integer_register(1)
+      if armctl_fault != 0:
+        armctl_reject(seq)
+      elif mode == 1:
+        armctl_target_p = armctl_read_setp()
+        armctl_read_kinematics()
+        armctl_finish(seq, armctl_run(seq, mode))
+      elif mode == 3:
+        armctl_target_q = armctl_read_setj()
+        armctl_read_kinematics()
+        armctl_finish(seq, armctl_run(seq, mode))
+      elif mode == 6:
+        armctl_lt = read_input_float_register(47)
+        armctl_gain = read_input_integer_register(2)
+        armctl_servo_t = read_input_float_register(43)
+        if armctl_servo_t <= 0:
+          armctl_servo_t = 0.008
+        end
+        armctl_finish(seq, armctl_run(seq, mode))
+      elif mode == 0:
+        write_output_integer_register(2, seq)
+        armctl_finish(seq, 0)
+      else:
+        armctl_fault = 2
+        write_output_integer_register(1, 2)
+        armctl_reject(seq)
+      end
+    end
+    sync()
+  end
+end
